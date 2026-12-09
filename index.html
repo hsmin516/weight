@@ -235,6 +235,7 @@ function render(msg) {
     box.append(el('div', 'm', s.detail));
     return box;
   }));
+  fitStats();
   $('weeks').replaceChildren(weeksHead(), ...d.weeks.map(w => {
     const tr = el('tr');
     const range = el('td', null, w.range);
@@ -260,6 +261,17 @@ function render(msg) {
   markRange();
   trend.resize(); changes.resize();
 }
+
+// 분석 카드 줄 맞춤: 들어가는 최대 칸 수 안에서 줄 수를 최소로 하고, 줄마다 개수를 고르게 (6개 → 5+1이 아니라 3+3)
+const STAT_MIN = 240, STAT_GAP = 12;   // .stats의 minmax(240px)·gap과 같은 값
+function fitStats() {
+  const box = $('stats'), n = box.children.length, w = box.clientWidth;
+  if (!n || !w) return;
+  const maxCols = Math.max(1, Math.floor((w + STAT_GAP) / (STAT_MIN + STAT_GAP)));
+  const rows = Math.ceil(n / maxCols);
+  box.style.gridTemplateColumns = `repeat(${Math.ceil(n / rows)}, minmax(0, 1fr))`;
+}
+new ResizeObserver(fitStats).observe($('stats'));
 
 function weeksHead() {
   const tr = el('tr');
