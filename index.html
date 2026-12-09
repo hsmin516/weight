@@ -75,6 +75,21 @@ h2 { font-size: 17px; margin: 0 0 6px; font-weight: 600; }
 .stat .k { font-size: 13px; color: var(--ink-2); }
 .stat .v { font-size: 18px; font-weight: 600; margin-top: 4px; }
 .stat .m { font-size: 12.5px; color: var(--ink-2); margin-top: 4px; line-height: 1.5; white-space: pre-line; }
+/* 분석 카드 안 가로 막대 (DashboardBuilder의 Viz). 구간 색은 dataviz 상태 팔레트 + 같은 계열 한 칸 */
+.viz { margin: 10px 0 2px; }
+.viz-top { position: relative; height: 30px; }
+.viz-mark { position: absolute; bottom: 9px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.viz-arrow { position: absolute; bottom: 1px; width: 0; height: 0; transform: translateX(-50%);
+  border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 8px solid var(--ink-1); }
+.viz-bar { position: relative; height: 14px; border-radius: 4px; overflow: hidden; background: var(--grid); }
+.viz-bar span { position: absolute; top: 0; bottom: 0; }
+.viz-bar span.gap { border-left: 2px solid var(--surface); }   /* 칸 사이 2px 틈 */
+.viz-ticks { position: relative; height: 20px; font-size: 12px; color: var(--ink-2); }
+.viz-ticks span { position: absolute; top: 4px; white-space: nowrap; }
+.viz-note { font-size: 13px; margin-top: 2px; }
+.t-fill { background: var(--s1); } .t-track { background: var(--grid); } .t-range { background: var(--s1-soft); }
+.t-bmi0 { background: var(--s1-soft); } .t-bmi1 { background: #0aac23; } .t-bmi2 { background: #fbb315; }
+.t-bmi3 { background: #f18a59; } .t-bmi4 { background: #dc3c3d; } .t-bmi5 { background: #a82c2d; }
 .empty { padding: 80px 20px; text-align: center; color: var(--ink-2); font-size: 17px; }
 .error { padding: 16px; color: var(--bad-text); white-space: pre-line; }
 @media (max-width: 860px) { .tiles { grid-template-columns: 1fr 1fr; } }
@@ -199,7 +214,9 @@ function render(msg) {
     const k = el('div', 'k', s.title);
     if (s.chip) k.append(el('span', 'chip' + (WARN.includes(s.chip) ? ' warn' : ''), (WARN.includes(s.chip) ? '⚠ ' : '') + s.chip));
     const box = el('div', 'stat');
-    box.append(k, el('div', 'v', s.value), el('div', 'm', s.detail));
+    box.append(k, el('div', 'v', s.value));
+    if (s.viz) box.append(vizEl(s.viz));
+    box.append(el('div', 'm', s.detail));
     return box;
   }));
   $('chTitle').textContent = d.changeTitle;
@@ -217,6 +234,37 @@ function render(msg) {
   changes.setOption(changeOption(d), true);
   markRange();
   trend.resize(); changes.resize();
+}
+
+// 카드 안 가로 막대. 위치는 min~max 비율. 글자는 left=p%, translateX(-p%)로 놓아 양 끝에서도 카드 밖으로 안 나간다
+function vizEl(z) {
+  const span = z.max - z.min, pos = v => span ? Math.min(1, Math.max(0, (v - z.min) / span)) * 100 : 0;
+  const at = (e, p, shift) => { e.style.left = p + '%'; if (shift) e.style.transform = `translateX(-${p}%)`; return e; };
+  const box = el('div', 'viz');
+  box.setAttribute('role', 'img');
+  box.setAttribute('aria-label', [z.markText, z.note].filter(Boolean).join(' · '));
+  if (z.mark != null) {
+    const top = el('div', 'viz-top'), p = pos(z.mark);
+    top.append(at(el('span', 'viz-mark', z.markText), p, true), at(el('span', 'viz-arrow'), p, false));
+    box.append(top);
+  }
+  const bar = el('div', 'viz-bar');
+  for (const b of z.bands) {
+    const a = Math.min(pos(b.from), pos(b.to)), w = Math.abs(pos(b.to) - pos(b.from));
+    if (w <= 0) continue;
+    const e = el('span', `t-${b.tone}` + (a > 0.01 ? ' gap' : ''));
+    e.style.left = a + '%'; e.style.width = w + '%';
+    if (b.title) e.title = b.title;
+    bar.append(e);
+  }
+  box.append(bar);
+  if (z.ticks.length) {
+    const t = el('div', 'viz-ticks');
+    t.append(...z.ticks.map(k => at(el('span', null, k.text), pos(k.at), true)));
+    box.append(t);
+  }
+  if (z.note) box.append(el('div', 'viz-note', z.note));
+  return box;
 }
 
 // 목표가 데이터 범위에서 너무 멀면 그래프가 납작해지므로 선 대신 범례 글자로만 보여준다
