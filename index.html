@@ -186,6 +186,19 @@ h2 { font-size: 17px; margin: 0 0 6px; font-weight: 600; }
 .web .trend-controls button { font-size:12px; min-height:34px; padding:5px 8px; }
 @media(max-width:600px) {.web #trend {height:300px;} .web .trend-controls button {min-height:34px;padding:4px 7px;}}
 
+.web .bmi-panel { margin:4px 4px 12px; padding:12px; border:1px solid var(--border); border-radius:12px; background:var(--surface); }
+.web .bmi-panel-head { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:5px; }
+.web .bmi-panel-head h3 { font-size:14px; margin:0; font-weight:600; }
+.web .bmi-panel-head b { color:var(--bmi-accent); font-weight:700; font-size:17px; }
+.web .bmi-panel-note { color:var(--ink-2); font-size:11px; margin:5px 0; line-height:1.4; }
+.web .bmi-keys { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px 4px; margin-top:8px; }
+.web .bmi-key { min-width:0; display:flex; align-items:center; gap:5px; font-size:11px; line-height:1.3; color:var(--ink-2); }
+.web .bmi-key i { flex:none; display:block; width:9px; height:9px; border-radius:2px; }
+.web .bmi-key span { min-width:0; }
+.web .bmi-key b { display:block; color:var(--ink-1); font-size:11px; font-weight:600; }
+.web .bmi-key small { display:block; font-size:10px; }
+.web .bmi-panel .viz { margin-top:4px; }
+
 </style>
 </head>
 <body>
@@ -230,6 +243,7 @@ h2 { font-size: 17px; margin: 0 0 6px; font-weight: 600; }
       </div>
 
       <div id="trend" class="chart"></div>
+      <div id="bmiBandPanel" class="bmi-panel" hidden></div>
       <div id="trendMetrics" class="trend-metrics" hidden></div>
       <div id="trendSelected" class="trend-selected" hidden aria-live="polite"></div>
     </section>
@@ -281,6 +295,46 @@ function readHeight(d) {
   const h = Number(raw); return Number.isFinite(h) && h > 0 && h < 300 ? h / 100 : null;
 }
 const one = n => (Math.round((n + Number.EPSILON)*10)/10).toFixed(1);
+
+// Use exactly the existing BMI card's classification boundaries and palette.
+// Its bands are stored in kg, including the display-rounding boundary.
+const bmiCard=d=>d.analysis?.find(s=>s.title==='BMI');
+function bmiBandColor(tone) {
+  return ({bmi0:css('--s1-soft'),bmi1:'#0aac23',bmi2:'#fbb315',bmi3:'#f18a59',bmi4:'#dc3c3d',bmi5:'#a82c2d'})[tone]||null;
+}
+function bmiBandsFor(d,yMin,yMax) {
+  const h=readHeight(d), all=bmiCard(d)?.viz?.bands;
+  if(!isWeb()||!bmiVisible||!h||!Array.isArray(all)||!all.length)return [];
+  const f=d.bmiView?1/(h*h):1;
+  return all.flatMap((b,i)=>{
+    const col=bmiBandColor(b.tone);
+    const from=Math.max(yMin,i===0?yMin:Number(b.from)*f);
+    const to=Math.min(yMax,i===all.length-1?yMax:Number(b.to)*f);
+    if(!col||!Number.isFinite(from)||!Number.isFinite(to)||to<=from)return [];
+    const darkMode=document.documentElement.dataset.theme==='dark';
+    return [[{yAxis:from,itemStyle:{color:hexA(col,darkMode?.17:.13),borderColor:hexA(col,.36),borderWidth:1},label:{show:false}}, {yAxis:to}]];
+  });
+}
+function renderBmiPanel(d) {
+  const card=bmiCard(d), panel=$('bmiBandPanel');
+  panel.hidden=!isWeb()||!card;
+  if(panel.hidden)return;
+  panel.replaceChildren();
+  const header=el('div','bmi-panel-head');header.append(el('h3',null,'BMI 구간 범례'),el('b',null,card.value));
+  panel.append(header,el('div','bmi-panel-note',bmiVisible&&card.viz?'위 그래프 배경과 동일한 구간 색상 · 막대 눈금은 kg':'BMI를 켜면 해당 색상이 그래프 배경에도 표시됩니다.'));
+  if(card.viz){
+    panel.append(vizEl(card.viz));
+    const keys=el('div','bmi-keys');
+    for(const b of card.viz.bands){
+      const key=el('div','bmi-key'), swatch=el('i','t-'+b.tone), label=el('span'), parts=b.title.split(' · BMI ');
+      label.append(el('b',null,parts[0]),el('small',null,parts[1]?'BMI '+parts[1]:''));
+      key.append(swatch,label);keys.append(key);
+    }
+    panel.append(keys);
+  }
+  panel.append(el('div','bmi-panel-note',card.detail));
+}
+
 const signed = n => (n > 0.049 ? '+' : n < -0.049 ? '−' : '') + one(Math.abs(n));
 function metricData(d) {
   const h = readHeight(d);
@@ -354,6 +408,7 @@ function configureTrend(d) {
   $('fitToggle').disabled=!d.fitLine.length;
   for(const [id,on] of [['weightMetric',weightVisible],['bmiMetric',bmiVisible&&available],['maToggle',maVisible],['rawToggle',rawVisible],['fitToggle',fitVisible]]) $(id).setAttribute('aria-pressed',String(on));
   updateWebSummary(d);
+  renderBmiPanel(d);
 }
 for(const [id,fn] of [['weightMetric',()=>weightVisible=!weightVisible],['bmiMetric',()=>bmiVisible=!bmiVisible],['maToggle',()=>maVisible=!maVisible],['rawToggle',()=>rawVisible=!rawVisible],['fitToggle',()=>fitVisible=!fitVisible]]) {
   $(id).onclick=()=>{fn();if(last) safeRender(last);};
@@ -378,7 +433,7 @@ function render(msg) {
     box.append(el('div', 'label', t.label), v, m);
     return box;
   }));
-  $('stats').replaceChildren(...d.analysis.map(s => {
+  $('stats').replaceChildren(...d.analysis.filter(s=>!isWeb()||s.title!=='BMI').map(s => {
     const k = el('div', 'k', s.title);
     if (s.chip) k.append(el('span', 'chip' + (WARN.includes(s.chip) ? ' warn' : ''), (WARN.includes(s.chip) ? '⚠ ' : '') + s.chip));
     const box = el('div', 'stat');
@@ -497,9 +552,11 @@ function trendOption(d, zoomable, goal) {
       formatter: zoomable ? { year: '{yyyy}년', month: '{M}월', day: '{M}/{d}' } : t => md(t) } };
   if (!zoomable) Object.assign(xAxis, { min: first - DAY / 2, max: lastT + DAY / 2 }, span <= 14 ? { maxInterval: DAY } : {});
 
+  const bandAreas=bmiBandsFor(d,yMin,yMax);
   const series = [
     { name: '일별 대푯값', type: 'line', data: web&&!weightVisible&&!d.bmiView?[]:d.days.map(x => [toT(x.date), x.value]), symbol: 'circle', symbolSize: web?7:10,
-      showSymbol: true, z: 3, lineStyle: { width: web?1.4:0, color: d.bmiView?bmiColor:c.soft, opacity:0.8 }, itemStyle: { color: d.bmiView?bmiColor:c.soft, borderColor: c.surface, borderWidth: web?1.5:2 } },
+      showSymbol: true, z: 3, lineStyle: { width: web?1.4:0, color: d.bmiView?bmiColor:c.soft, opacity:0.8 }, itemStyle: { color: d.bmiView?bmiColor:c.soft, borderColor: c.surface, borderWidth: web?1.5:2 },
+      markArea: bandAreas.length?{silent:true,z:0,animation:false,data:bandAreas,label:{show:false}}:undefined },
     { name: '개별 측정', type: 'scatter', data: web&&!rawVisible?[]:d.multi.map(m => [toT(m.date), m.value]), symbolSize: web?6:8, z: 2, silent: true,
       itemStyle: { color: 'transparent', borderColor: c.ink2, opacity:web?0.72:1, borderWidth: 1.5 } },
     { name: '7일 평균', type: 'line', data: web&&!maVisible?[]:d.days.map(x => [toT(x.date), x.ma]), smooth: 0.25, showSymbol: false, z: 4,
