@@ -134,6 +134,38 @@ h2 { font-size: 17px; margin: 0 0 6px; font-weight: 600; }
 .webbar .when { flex: 1; color: var(--ink-2); font-size: 14px; }
 .btn { font: inherit; font-size: 14px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--surface); color: var(--ink-1); cursor: pointer; }
+/* Shared web viewer only: keep the embedded WPF renderer unchanged. */
+.web .trend-tools { display:flex; flex-direction:column; gap:9px; margin:10px 0 2px; }
+.web .trend-controls { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.web .trend-controls button { min-height:36px; padding:6px 11px; }
+.web .trend-toggle { font:inherit; font-size:12px; border:1px solid var(--border); border-radius:999px; color:var(--ink-2); background:var(--surface); cursor:pointer; }
+.web .trend-toggle[aria-pressed="true"] { color:var(--s1); border-color:var(--s1); background:color-mix(in srgb,var(--s1) 9%,var(--surface)); font-weight:600; }
+.web .trend-toggle:disabled { opacity:.48; cursor:default; }
+.web .trend-caption { font-size:13px; color:var(--ink-2); font-variant-numeric:tabular-nums; line-height:1.5; }
+.web .trend-caption strong { color:var(--s1); font-size:19px; font-weight:700; }
+.web .trend-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:5px 0 10px; }
+.web .trend-metric { min-width:0; padding:10px 12px; border-radius:12px; background:color-mix(in srgb,var(--s1) 5%,var(--surface)); border:1px solid var(--border); }
+.web .trend-metric small { display:block; color:var(--ink-2); font-size:11.5px; }
+.web .trend-metric b { display:block; margin-top:4px; font-size:18px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.web .trend-metric span { display:block; margin-top:4px; color:var(--ink-2); font-size:11px; line-height:1.35; }
+.web .trend-selected { color:var(--ink-2); background:var(--page); border-radius:10px; font-size:12px; padding:10px; margin-bottom:10px; line-height:1.6; overflow-wrap:anywhere; }
+.web .trend-selected strong { color:var(--ink-1); font-size:14px; }
+.web .trend-selected .detail-line { display:block; }
+.web #trend { height:clamp(290px,65vw,390px); }
+.web #legend { font-size:12px; gap:5px 10px; }
+.web #range button { min-height:34px; }
+@media(max-width:600px) {
+  .web .app { padding-left:8px; padding-right:8px; }
+  .web #trendCard { padding:12px 8px 4px; }
+  .web #trendCard .card-head { padding:0 4px; gap:8px; flex-direction:column; }
+  .web #range { width:100%; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .web #range button { padding:5px 3px; }
+  .web .trend-tools { padding:0 4px; }
+  .web .trend-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .web .trend-metric { padding:10px; }
+  .web #trend { height:320px; }
+}
+
 </style>
 </head>
 <body>
@@ -159,14 +191,26 @@ h2 { font-size: 17px; margin: 0 0 6px; font-weight: 600; }
   <div id="main" class="app" hidden style="padding:0">
     <p class="sub" id="sub"></p>
     <section class="tiles" id="tiles"></section>
-    <section class="card">
+    <section class="card" id="trendCard">
       <div class="card-head">
         <div><h2>체중 추이</h2><div class="legend" id="legend"></div></div>
         <div class="seg" id="range" hidden>
           <button data-days="30">1개월</button><button data-days="90">3개월</button><button data-days="182">6개월</button><button data-days="0">전체</button>
         </div>
       </div>
+      <div id="trendTools" class="trend-tools" hidden>
+        <div class="trend-controls" aria-label="그래프 표시 선택">
+          <button class="trend-toggle" id="weightMetric" type="button" aria-pressed="true">체중 kg</button>
+          <button class="trend-toggle" id="bmiMetric" type="button" aria-pressed="false">BMI</button>
+          <button class="trend-toggle" id="rawToggle" type="button" aria-pressed="false">개별 측정</button>
+          <button class="trend-toggle" id="fitToggle" type="button" aria-pressed="true">직선 추세</button>
+        </div>
+        <div id="trendCaption" class="trend-caption"></div>
+      </div>
+
       <div id="trend" class="chart"></div>
+      <div id="trendMetrics" class="trend-metrics" hidden></div>
+      <div id="trendSelected" class="trend-selected" hidden aria-live="polite"></div>
     </section>
     <section class="card">
       <h2>분석</h2>
@@ -206,6 +250,88 @@ const WARN = ['주의', '확인'];
 const TOUCH = matchMedia('(pointer: coarse)').matches;
 
 let trend = null, weekly = null, rangeDays = 90, last = null;
+
+// The existing encrypted dashboard includes the height in the BMI card.
+// Respect absent height: never guess it or write it to storage.
+const isWeb = () => document.documentElement.classList.contains('web');
+let viewMetric = 'weight', rawVisible = false, fitVisible = true, customZoom = null, selectedDate = null;
+function readHeight(d) {
+  const raw = d.heightCm ?? d.analysis?.find(a => a.title === 'BMI')?.detail?.match(/키\s*([\d.]+)\s*cm/)?.[1];
+  const h = Number(raw); return Number.isFinite(h) && h > 0 && h < 300 ? h / 100 : null;
+}
+const one = n => (Math.round((n + Number.EPSILON)*10)/10).toFixed(1);
+const signed = n => (n > 0.049 ? '+' : n < -0.049 ? '−' : '') + one(Math.abs(n));
+function metricData(d) {
+  const h = readHeight(d);
+  if (!isWeb() || viewMetric !== 'bmi' || !h) return d;
+  const f = x => x / (h*h);
+  const days = d.days.map(x => ({...x, weightText:x.valueText, weightMaText:x.maText,
+    value:f(x.value), ma:f(x.ma), valueText:one(f(x.value)), maText:one(f(x.ma))}));
+  const fitLine = d.fitLine.map(x=>({...x,value:f(x.value)}));
+  const dt = fitLine.length>1 ? (toT(fitLine.at(-1).date)-toT(fitLine[0].date))/DAY : 0;
+  const fitLabel = dt>0 ? '직선 추세 (주당 '+signed((fitLine.at(-1).value-fitLine[0].value)*7/dt)+')' : '';
+  return {...d,days,multi:d.multi.map(x=>({...x,value:f(x.value)})),fitLine,fitLabel,
+    goal:d.goal==null?null:f(d.goal),goalText:d.goal==null?'':'목표 BMI '+one(f(d.goal)),bmiView:true};
+}
+function periodDays(d) {
+  const first=toT(d.days[0].date), end=toT(d.days.at(-1).date);
+  const z=customZoom || zoomFor(rangeDays,first,end);
+  const a=Math.max(first,Number(z.startValue)), b=Math.min(end,Number(z.endValue));
+  const chosen=d.days.filter(x=>toT(x.date)>=a && toT(x.date)<=b);
+  return chosen.length?chosen:[d.days.reduce((p,x)=>Math.abs(toT(x.date)-a)<Math.abs(toT(p.date)-a)?x:p)];
+}
+function selectDay(d, date) {
+  if (!isWeb()) return;
+  const x=d.days.find(x=>x.date===date)||d.days.at(-1);
+  selectedDate=x.date;
+  const node=$('trendSelected');
+  node.replaceChildren();
+  node.append(el('strong',null,x.dateText+' · '+x.valueText+' kg'));
+  const h=readHeight(d); const desc='7일 평균 '+x.maText+' kg'+(h?' · BMI '+one(x.value/(h*h)):'');
+  node.append(el('span','detail-line',desc),el('span','detail-line',x.items.join(' / ')));
+}
+function updateWebSummary(d) {
+  if (!isWeb()) return;
+  const p=periodDays(d), a=p[0], b=p.at(-1), h=readHeight(d), ch=b.value-a.value;
+  const bmi=h?one(b.value/(h*h)):'—';
+  const metrics=[
+    ['선택 구간 변화',signed(ch)+' kg',signed(ch/a.value*100)+'% · '+md(toT(a.date))+'~'+md(toT(b.date))],
+    ['선택 구간 최저~최고',one(Math.min(...p.map(x=>x.value)))+'–'+one(Math.max(...p.map(x=>x.value)))+' kg','일별 대푯값 기준'],
+    ['BMI',bmi,h?'구간 마지막 날 · 시작 대비 '+signed(ch/(h*h)):'키 설정 후 표시'],
+    ['측정 기록',p.length+'일',p.reduce((n,x)=>n+x.items.length,0)+'회 측정 · '+(d.goal==null?'목표 미설정':'목표와 차이 '+one(Math.abs(d.goal-b.value))+' kg')]
+  ];
+  $('trendMetrics').replaceChildren(...metrics.map(([title,value,detail])=>{
+    const box=el('div','trend-metric'); box.append(el('small',null,title),el('b',null,value),el('span',null,detail)); return box;
+  }));
+  const current=viewMetric==='bmi'&&h ? one(b.ma/(h*h)) : b.maText+' kg';
+  $('trendCaption').replaceChildren(el('strong',null,current),el('span',null,'  · '+md(toT(b.date))+' 기준 7일 이동평균'+(b.maDays<7?' ('+b.maDays+'일치)':'')));
+  if(!p.some(x=>x.date===selectedDate)) selectedDate=b.date;
+  selectDay(d,selectedDate);
+}
+function trendZoomed() {
+  if (!isWeb()||!last) return;
+  const z=trend.getOption().dataZoom?.[0];
+  if (z&&Number.isFinite(Number(z.startValue))&&Number.isFinite(Number(z.endValue))) {
+    customZoom={startValue:Number(z.startValue),endValue:Number(z.endValue)}; updateWebSummary(last.data);
+    document.querySelectorAll('#range button').forEach(b=>{b.classList.remove('on'); b.setAttribute('aria-pressed','false');});
+  }
+}
+function configureTrend(d) {
+  if (!isWeb()) return;
+  const available=!!readHeight(d);
+  if(!available) viewMetric='weight';
+  $('trendTools').hidden=$('trendMetrics').hidden=$('trendSelected').hidden=false;
+  $('bmiMetric').disabled=!available;
+  $('bmiMetric').title=available?'BMI 추이':'PC 앱 설정에서 키를 입력하세요';
+  $('rawToggle').disabled=!d.multi.length;
+  $('fitToggle').disabled=!d.fitLine.length;
+  for(const [id,on] of [['weightMetric',viewMetric==='weight'],['bmiMetric',viewMetric==='bmi'],['rawToggle',rawVisible],['fitToggle',fitVisible]]) $(''+id).setAttribute('aria-pressed',String(on));
+  updateWebSummary(d);
+}
+for(const [id,fn] of [['weightMetric',()=>viewMetric='weight'],['bmiMetric',()=>viewMetric='bmi'],['rawToggle',()=>rawVisible=!rawVisible],['fitToggle',()=>fitVisible=!fitVisible]]) {
+  $(id).onclick=()=>{fn();if(last) safeRender(last);};
+}
+
 
 function render(msg) {
   document.documentElement.dataset.theme = msg.theme;
@@ -249,12 +375,14 @@ function render(msg) {
   const first = toT(d.days[0].date), lastT = toT(d.days.at(-1).date);
   const zoomable = lastT - first >= 30 * DAY;
   $('range').hidden = !zoomable;
-  const goal = goalInView(d);
-  buildLegend(d, goal);
+  configureTrend(d);
+  const display=metricData(d), goal = goalInView(display);
+  buildLegend(display, goal);
 
   trend ??= echarts.init($('trend'));
   weekly ??= echarts.init($('weekly'));
-  trend.setOption(trendOption(d, zoomable, goal), true);
+  trend.setOption(trendOption(display, zoomable, goal), true);
+  if(isWeb()) { trend.off("datazoom",trendZoomed); trend.on("datazoom",trendZoomed); trend.off("updateAxisPointer"); trend.on("updateAxisPointer",e=>{const v=e.axesInfo?.[0]?.value; if(v==null)return; const x=d.days.reduce((p,x)=>Math.abs(toT(x.date)-v)<Math.abs(toT(p.date)-v)?x:p); selectDay(d,x.date);}); }
   weekly.setOption(weekOption(d), true);
   markRange();
   trend.resize(); weekly.resize();
@@ -319,19 +447,19 @@ function goalInView(d) {
 
 function buildLegend(d, goal) {
   const items = [['dot', '일별 대푯값']];
-  if (d.multi.length) items.push(['ring', '개별 측정 (하루 2회 이상인 날)']);
+  if (d.multi.length && (!isWeb()||rawVisible)) items.push(['ring', isWeb()?'개별 측정':'개별 측정 (하루 2회 이상인 날)']);
   items.push(['line', '7일 평균']);
-  if (d.fitLine.length) items.push(['dash', d.fitLabel]);
+  if (d.fitLine.length && (!isWeb()||fitVisible)) items.push(['dash', d.fitLabel]);
   if (goal.text) items.push(['goal', goal.text]);
   $('legend').replaceChildren(...items.map(([k, t]) => { const s = el('span', 'item'); s.append(el('span', 'key ' + k), document.createTextNode(t)); return s; }));
 }
 
 function trendOption(d, zoomable, goal) {
-  const c = colors();
+  const c = colors(), web=isWeb(), unit=d.bmiView?'':' kg';
   const vals = d.days.map(x => x.value).concat(d.multi.map(m => m.value), d.days.map(x => x.ma));
   let lo = Math.min(...vals), hi = Math.max(...vals);
   if (goal.show) { lo = Math.min(lo, d.goal); hi = Math.max(hi, d.goal); }
-  const step = hi - lo > 12 ? 2 : 1;
+  const step = d.bmiView ? (hi-lo>6?2:hi-lo>2?1:0.5) : hi - lo > 12 ? 2 : 1;
   const yMin = Math.floor((lo - 0.5) / step) * step, yMax = Math.ceil((hi + 0.5) / step) * step;
   const first = toT(d.days[0].date), lastT = toT(d.days.at(-1).date);
   const span = (lastT - first) / DAY;
@@ -342,35 +470,35 @@ function trendOption(d, zoomable, goal) {
   if (!zoomable) Object.assign(xAxis, { min: first - DAY / 2, max: lastT + DAY / 2 }, span <= 14 ? { maxInterval: DAY } : {});
 
   const series = [
-    { name: '일별 대푯값', type: 'line', data: d.days.map(x => [toT(x.date), x.value]), symbol: 'circle', symbolSize: 10,
-      showSymbol: true, z: 3, lineStyle: { width: 0 }, itemStyle: { color: c.soft, borderColor: c.surface, borderWidth: 2 } },
-    { name: '개별 측정', type: 'scatter', data: d.multi.map(m => [toT(m.date), m.value]), symbolSize: 8, z: 2, silent: true,
+    { name: '일별 대푯값', type: 'line', data: d.days.map(x => [toT(x.date), x.value]), symbol: 'circle', symbolSize: web?6:10,
+      showSymbol: true, z: 3, lineStyle: { width: web?1:0, color: c.soft, opacity:0.65 }, itemStyle: { color: c.soft, borderColor: c.surface, borderWidth: 2 } },
+    { name: '개별 측정', type: 'scatter', data: web&&!rawVisible?[]:d.multi.map(m => [toT(m.date), m.value]), symbolSize: web?6:8, z: 2, silent: true,
       itemStyle: { color: 'transparent', borderColor: c.ink2, borderWidth: 1.5 } },
     { name: '7일 평균', type: 'line', data: d.days.map(x => [toT(x.date), x.ma]), smooth: 0.25, showSymbol: false, z: 4,
-      lineStyle: { width: 2, color: c.s1, cap: 'round', join: 'round' }, itemStyle: { color: c.s1 },
+      lineStyle: { width: web?3:2, color: c.s1, cap: 'round', join: 'round' }, itemStyle: { color: c.s1 },
       areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
         { offset: 0, color: hexA(c.s1, 0.20) }, { offset: 1, color: hexA(c.s1, 0) }]) },
-      endLabel: { show: true, color: c.ink1, fontSize: 13, fontWeight: 600, distance: 8,
+      endLabel: { show: !web, color: c.ink1, fontSize: 13, fontWeight: 600, distance: 8,
         formatter: p => d.days[p.dataIndex].maText + ' kg' },
       markLine: goal.show ? { symbol: 'none', silent: true, lineStyle: { color: c.bad, width: 1.5, type: 'dotted' },
         label: { color: c.ink2, fontSize: 12, position: 'insideStartTop', formatter: d.goalText }, data: [{ yAxis: d.goal }] } : undefined },
   ];
-  if (d.fitLine.length) series.push({ name: '직선 추세', type: 'line', data: d.fitLine.map(p => [toT(p.date), p.value]),
+  if (d.fitLine.length && (!web||fitVisible)) series.push({ name: '직선 추세', type: 'line', data: d.fitLine.map(p => [toT(p.date), p.value]),
     showSymbol: false, silent: true, z: 1, lineStyle: { width: 1.5, type: [6, 4], color: c.ink2 } });
 
   const opt = {
     animationDuration: 400, textStyle: { fontFamily: FONT },
-    grid: { left: 44, right: 84, top: 16, bottom: zoomable ? 76 : 32 },
-    tooltip: { ...tooltipBase(c), trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: c.axis, width: 1 } },
+    grid: { left: web?36:44, right: web?12:84, top: 16, bottom: zoomable ? (web?62:76) : 32 },
+    tooltip: { ...tooltipBase(c), confine:web, trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: c.axis, width: 1 } },
       formatter: ps => {
-        const t = ps[0].value[0], day = d.days.find(x => toT(x.date) === t);
+        const t = ps?.[0]?.value?.[0], day = d.days.find(x => toT(x.date) === t);
         if (!day) return '';
         const dot = col => `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${col}"></span>`;
         const row = (col, name, val) => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px">${dot(col)}` +
           `<span style="color:${c.ink2}">${esc(name)}</span><b style="margin-left:auto;padding-left:20px">${esc(val)}</b></div>`;
         return `<div style="color:${c.ink2};font-size:12px;margin-bottom:6px">${esc(day.dateText)}</div>` +
-          row(c.soft, '일별 대푯값', day.valueText + ' kg') +
-          row(c.s1, day.maDays < 7 ? `7일 평균 (${day.maDays}일치)` : '7일 평균', day.maText + ' kg') +
+          row(c.soft, d.bmiView?'일별 BMI':'일별 대푯값', day.valueText + unit) +
+          row(c.s1, day.maDays < 7 ? `7일 평균 (${day.maDays}일치)` : '7일 평균', day.maText + unit) +
           `<div style="color:${c.ink2};font-size:12px;margin-top:8px;padding-top:6px;border-top:1px solid ${c.grid}">` +
           (day.items.length > 1 ? `${day.items.length}회 측정 평균<br>` : '1회 측정<br>') + day.items.map(esc).join('<br>') + '</div>';
       } },
@@ -380,11 +508,11 @@ function trendOption(d, zoomable, goal) {
     series,
   };
   if (zoomable) {
-    const z = zoomFor(rangeDays, first, lastT);
+    const z = web&&customZoom ? {startValue:Math.max(first,customZoom.startValue),endValue:Math.min(lastT,customZoom.endValue)} : zoomFor(rangeDays, first, lastT);
     opt.dataZoom = [
       // 휠은 페이지 스크롤에 쓰고, 확대는 Ctrl+휠. 터치 화면에서는 그래프를 끌면 페이지가 안 내려가므로 아래 막대로만
       ...(TOUCH ? [] : [{ type: 'inside', filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, ...z }]),
-      { type: 'slider', filterMode: 'none', ...z, height: 28, bottom: 14, left: 44, right: 84,
+      { type: 'slider', filterMode: 'none', ...z, height: web?24:28, bottom: 14, left: web?36:44, right: web?12:84,
         borderColor: c.grid, backgroundColor: 'transparent', fillerColor: hexA(c.s1, 0.12), brushSelect: false,
         dataBackground: { lineStyle: { color: c.axis, width: 1 }, areaStyle: { color: hexA(c.ink2, 0.06) } },
         selectedDataBackground: { lineStyle: { color: c.s1, width: 1 }, areaStyle: { color: hexA(c.s1, 0.12) } },
@@ -437,10 +565,10 @@ function weekOption(d) {
 }
 
 function markRange() {
-  document.querySelectorAll('#range button').forEach(b => b.classList.toggle('on', +b.dataset.days === rangeDays));
+  document.querySelectorAll('#range button').forEach(b => {const on=!(isWeb()&&customZoom)&&+b.dataset.days===rangeDays; b.classList.toggle('on',on); if(isWeb()) b.setAttribute('aria-pressed',String(on));});
 }
 document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
-  rangeDays = +b.dataset.days;
+  rangeDays = +b.dataset.days; customZoom=null; selectedDate=null;
   if (last) render(last);
 });
 
